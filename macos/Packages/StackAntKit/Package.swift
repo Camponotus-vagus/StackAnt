@@ -18,7 +18,7 @@ let package = Package(
         .testTarget(name: "StackAntLogicTests", dependencies: ["StackAntLogic"]),
         .testTarget(name: "StackAntEngineTests", dependencies: ["StackAntEngine"]),
         .testTarget(name: "StackAntIOTests", dependencies: ["StackAntIO"]),
-        .testTarget(name: "StackAntPipelineTests", dependencies: ["StackAntPipeline"]),
+        .testTarget(name: "StackAntPipelineTests", dependencies: ["StackAntPipeline", "StackAntCore", "StackAntEngine", "StackAntIO", "StackAntLogic"]),
     ],
     swiftLanguageModes: [.v6]
 )
