@@ -27,6 +27,6 @@ keywords:
 license: MIT
 repository-code: 'https://github.com/Camponotus-vagus/StackAnt'
 url: 'https://github.com/Camponotus-vagus/StackAnt'
-version: 0.3.2
-date-released: '2026-10-19'
+version: 0.4.0
+date-released: '2026-11-30'
 doi: 10.5281/zenodo.20597239

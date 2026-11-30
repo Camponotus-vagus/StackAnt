@@ -7,16 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-11-30
+
+### Added
+
+- Native macOS app in `macos/` (Swift 6 + SwiftUI, macOS 26 or later,
+  Apple Silicon), distributed as `StackAnt-macOS-0.4.0.zip`. It has the same
+  workflow as the Python app (open a video or image folder, extract, score
+  and filter frames, stack, preview, export TIFF/JPEG, batch) with no Python
+  or Homebrew needed:
+  - frames are decoded with AVFoundation using ffmpeg's colour conversion,
+    so they match ffmpeg's output exactly; ffmpeg is only a fallback for
+    files AVFoundation cannot open;
+  - the Laplacian-pyramid stacker is ported to Swift (Accelerate) and aligns
+    frames with Vision, about 2 s for 75 frames at 1920x1080;
+  - `focus-stack` is used as the second method when it is installed;
+  - folders of TIFF frames written by the Python app (YCbCr, PackBits) load
+    as the Python app reads them;
+  - a batch keeps running when its window is closed;
+  - layered Liquid Glass icon with separate light and dark designs.
+- The Python app stays the version for Linux, Windows and macOS before 26.
+
 ### Changed
 
 - Redrawn app icon: an anatomically fuller ant (jointed legs, elbowed
   antennae, mandibles, segmented gaster) with out-of-focus copies converging
   into the sharp one. `assets/icon.png` is now 512 px.
+- macOS install steps in the README and macOS-specific hints in the
+  missing-tools dialog; the prebuilt focus-stack app bundle is now the
+  suggested macOS route.
+- Laplacian-variance scoring runs on 32-bit floats, and pyramid bands are
+  built in pyrUp's buffer (faster, less memory).
+- `assets/icon.icns`, a full-bleed macOS icon for the Python app, so the
+  system applies its own mask instead of boxing the icon in a grey plate.
 
-### Added
+### Fixed
 
-- `assets/icon.icns`, a full-bleed macOS icon so the system applies its own
-  mask instead of boxing the icon in a grey plate.
+- The Pyramid depth field is wide enough to show "auto" on macOS.
+- The stale temp-folder sweep only removes real directories owned by the
+  current user.
+- Screen readers get labels for the Advanced stacking inputs.
 
 ## [0.3.2] — 2026-10-19
 
@@ -230,13 +260,13 @@ First functional release.
 
 ## Roadmap
 
-### [0.5] — next (pulled ahead of 0.4)
+### [0.5] — next
 
 - Windows installer (PyInstaller) with ffmpeg bundled and the Pyramid
   stacker only, so end users don't need a Python toolchain. macOS and
   Linux bundles follow.
 
-### [0.4] — planned
+### [0.6] — planned
 
 - Optional input downscaling to make GPU stacking viable on
   memory-constrained integrated GPUs.

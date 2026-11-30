@@ -84,6 +84,30 @@ video:
   </tr>
 </table>
 
+## Native macOS app
+
+On a Mac with Apple Silicon and macOS 26 (Tahoe) or later you can skip
+Python and Homebrew entirely:
+
+1. Download `StackAnt-macOS-<version>.zip` from the
+   [latest release](https://github.com/Camponotus-vagus/StackAnt/releases/latest)
+   and unzip it.
+2. Move `StackAnt.app` to `/Applications` (or `~/Applications`).
+3. The app is not notarized, so macOS blocks it on first launch. Clear the
+   quarantine flag once:
+
+   ```bash
+   xattr -cr /Applications/StackAnt.app
+   ```
+
+The native app reads videos with AVFoundation and stacks with its own
+Pyramid engine. Install `focus-stack` (see below) only if you also want the
+second stacking method; ffmpeg is optional and used only for videos
+AVFoundation cannot open. Its source is in [`macos/`](macos/).
+
+On Linux, Windows, Intel Macs, or macOS before 26, use the Python app
+described below.
+
 ## Requirements
 
 - **Python 3.10 or newer** (tested on 3.12).
@@ -219,14 +243,15 @@ so most logic has non-Qt tests.
 
 Shipped so far: **v0.2 — Laplacian-pyramid fusion** (a pure-Python
 stacking method alongside `focus-stack`, same algorithm family as Helicon
-"Method C" and Zerene "PMax") and **v0.3 — Batch processing** (queue a
-folder of videos and run the full pipeline on each). Next up:
+"Method C" and Zerene "PMax"), **v0.3 — Batch processing** (queue a
+folder of videos and run the full pipeline on each) and **v0.4 — Native
+macOS app** (Swift + SwiftUI for macOS 26 or later). Next up:
 
-- **v0.5 — Windows installer (next, pulled ahead of v0.4):** a
+- **v0.5 — Windows installer (next):** a
   self-contained build with ffmpeg bundled and the Pyramid stacker only,
   so end users don't need a Python toolchain. macOS and Linux bundles
   follow.
-- **v0.4 — Polish:** optional input downscaling for
+- **v0.6 — Polish:** optional input downscaling for
   memory-constrained integrated GPUs, reproducibility manifest on
   export, Windows end-to-end validation.
 - **v1.0 — Stable release** once everything above is shipped and
