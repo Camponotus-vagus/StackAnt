@@ -58,7 +58,7 @@ public struct StackResult: Sendable, Equatable {
 }
 
 public final class PipelineRunner: Sendable {
-    public typealias ProgressHandler = @Sendable (Progress) -> Void
+    public typealias ProgressHandler = @Sendable (StageProgress) -> Void
 
     public init(log: @escaping LogSink) { fatalError("not implemented") }
 

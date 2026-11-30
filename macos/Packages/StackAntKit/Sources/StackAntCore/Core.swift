@@ -109,7 +109,7 @@ public struct BatchItem: Sendable, Identifiable, Equatable {
 }
 
 /// Progress fraction 0...1 plus a short human label.
-public struct Progress: Sendable, Equatable {
+public struct StageProgress: Sendable, Equatable {
     public let fraction: Double
     public let label: String
     public init(fraction: Double, label: String) {
