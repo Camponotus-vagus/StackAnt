@@ -1,10 +1,15 @@
 import AppKit
 import StackAntCore
+import StackAntIO
 import SwiftUI
 
 @main
 struct StackAntApp: App {
     @State private var batch = BatchModel()
+
+    init() {
+        AppLifecycle.install()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -38,4 +43,23 @@ struct StackAntApp: App {
 enum WindowID {
     static let batch = "batch"
     static let log = "log"
+}
+
+@MainActor
+enum AppLifecycle {
+    private static var terminationSource: DispatchSourceSignal?
+
+    static func install() {
+        // Frames of a crashed or killed session stay in the temp folder otherwise (gigabytes per video).
+        Task.detached(priority: .background) { TempWorkspace.shared.sweepStale() }
+
+        // `kill <pid>` would skip willTerminate and the atexit cleanup; quit the normal way instead.
+        signal(SIGTERM, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        source.setEventHandler {
+            MainActor.assumeIsolated { NSApplication.shared.terminate(nil) }
+        }
+        source.resume()
+        terminationSource = source
+    }
 }

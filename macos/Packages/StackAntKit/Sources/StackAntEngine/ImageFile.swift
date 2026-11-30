@@ -121,7 +121,10 @@ struct DecodedPlanes {
 }
 
 func decodePlanes(_ url: URL) throws -> DecodedPlanes {
-    let cg = try decodeCGImage(url)
+    try decodePlanes(try decodeCGImage(url), url: url)
+}
+
+private func decodePlanes(_ cg: CGImage, url: URL) throws -> DecodedPlanes {
     if let raw = readRawSamples(cg) { return raw }
     // Palette, CMYK, Lab and other exotic layouts: let CoreGraphics convert to sRGB 8-bit.
     return try renderFallback(cg, url: url)
@@ -139,7 +142,21 @@ private func decodeCGImage(_ url: URL) throws -> CGImage {
     return cg
 }
 
-private func readRawSamples(_ cg: CGImage) -> DecodedPlanes? {
+/// Where R, G and B live inside the raw sample buffer of a decoded CGImage.
+private struct RawLayout {
+    let data: CFData
+    let base: UnsafePointer<UInt8>
+    let width: Int
+    let height: Int
+    let bytesPerRow: Int
+    let components: Int
+    let bitsPerComponent: Int
+    /// Memory index of R, G, B within one pixel (all equal for grayscale).
+    let memIndex: [Int]
+    let kind: SampleKind
+}
+
+private func rawLayout(_ cg: CGImage) -> RawLayout? {
     let bpc = cg.bitsPerComponent, bpp = cg.bitsPerPixel
     guard bpc > 0, bpp % bpc == 0, let space = cg.colorSpace else { return nil }
     let comps = bpp / bpc
@@ -179,24 +196,60 @@ private func readRawSamples(_ cg: CGImage) -> DecodedPlanes? {
     guard let data = cg.dataProvider?.data, let base = CFDataGetBytePtr(data) else { return nil }
     let w = cg.width, h = cg.height, bpr = cg.bytesPerRow
     guard CFDataGetLength(data) >= (h - 1) * bpr + w * bpp / 8 else { return nil }
+    return RawLayout(
+        data: data, base: base, width: w, height: h, bytesPerRow: bpr, components: comps, bitsPerComponent: bpc,
+        memIndex: rgbIndex.map { reversed8 ? comps - 1 - $0 : $0 }, kind: kind)
+}
 
-    let memIndex = rgbIndex.map { reversed8 ? comps - 1 - $0 : $0 }
+private func readRawSamples(_ cg: CGImage) -> DecodedPlanes? {
+    guard let layout = rawLayout(cg) else { return nil }
+    let w = layout.width, h = layout.height
+    let memIndex = layout.memIndex
     let planes = (0..<3).map { _ in Plane(width: w, height: h, zero: false) }
-    let bytesPerSample = bpc / 8
-    for y in 0..<h {
-        let rowPtr = UnsafeRawPointer(base + y * bpr)
-        let distinct = memIndex[0] != memIndex[1]
-        for c in 0..<(distinct ? 3 : 1) {
-            let out = planes[c].p + y * w
-            let offset = memIndex[c] * bytesPerSample
-            readRow(rowPtr + offset, stride: comps * bytesPerSample, count: w, kind: kind, into: out)
-        }
-        if !distinct {
-            planes[1].p.advanced(by: y * w).update(from: planes[0].p + y * w, count: w)
-            planes[2].p.advanced(by: y * w).update(from: planes[0].p + y * w, count: w)
+    let bytesPerSample = layout.bitsPerComponent / 8
+    withExtendedLifetime(layout.data) {
+        for y in 0..<h {
+            let rowPtr = UnsafeRawPointer(layout.base + y * layout.bytesPerRow)
+            let distinct = memIndex[0] != memIndex[1]
+            for c in 0..<(distinct ? 3 : 1) {
+                let out = planes[c].p + y * w
+                let offset = memIndex[c] * bytesPerSample
+                readRow(rowPtr + offset, stride: layout.components * bytesPerSample, count: w, kind: layout.kind, into: out)
+            }
+            if !distinct {
+                planes[1].p.advanced(by: y * w).update(from: planes[0].p + y * w, count: w)
+                planes[2].p.advanced(by: y * w).update(from: planes[0].p + y * w, count: w)
+            }
         }
     }
-    return DecodedPlanes(planes: planes, sixteenBit: bpc > 8)
+    return DecodedPlanes(planes: planes, sixteenBit: layout.bitsPerComponent > 8)
+}
+
+/// cv2-style fixed-point luma straight from 8-bit samples (0...255 scale). Scoring only needs
+/// grayscale, and going through three full-size Float planes cost ~100 MB per 4K frame per worker.
+/// nil for anything that is not plain 8-bit integer data.
+private func readGray8(_ cg: CGImage) -> Plane? {
+    guard let layout = rawLayout(cg), case .u8 = layout.kind else { return nil }
+    let w = layout.width, h = layout.height
+    let gray = Plane(width: w, height: h, zero: false)
+    let stride = layout.components
+    let ri = layout.memIndex[0], gi = layout.memIndex[1], bi = layout.memIndex[2]
+    withExtendedLifetime(layout.data) {
+        for y in 0..<h {
+            let row = layout.base + y * layout.bytesPerRow
+            let out = gray.p + y * w
+            if ri == gi {
+                for x in 0..<w { out[x] = Float(row[x * stride + ri]) }
+            } else {
+                for x in 0..<w {
+                    let px = row + x * stride
+                    let r = Int32(px[ri]), g = Int32(px[gi]), b = Int32(px[bi])
+                    out[x] = Float((4899 * r + 9617 * g + 1868 * b + 8192) >> 14)
+                }
+            }
+        }
+    }
+    return gray
 }
 
 private enum SampleKind {
@@ -260,7 +313,9 @@ private func renderFallback(_ cg: CGImage, url: URL) throws -> DecodedPlanes {
 /// Values are on the 0...255 scale. With `quantize8Bit` they sit on the integer grid
 /// exactly as cv2 would produce them; without it they keep full precision.
 func decodeGray(_ url: URL, maxEdge: Int, quantize8Bit: Bool) throws -> Plane {
-    let decoded = try decodePlanes(url)
+    let cg = try decodeCGImage(url)
+    if quantize8Bit, let gray = readGray8(cg) { return resizeGray(gray, maxEdge: maxEdge, quantize8Bit: true) }
+    let decoded = try decodePlanes(cg, url: url)
     return grayPlane(from: decoded.planes, maxEdge: maxEdge, quantize8Bit: quantize8Bit)
 }
 
@@ -282,7 +337,12 @@ func grayPlane(from planes: [Plane], maxEdge: Int, quantize8Bit: Bool) -> Plane 
         var scale255 = Float(255)
         vDSP_vsmul(gray.p, 1, &scale255, gray.p, 1, vDSP_Length(n))
     }
-    // From here on values are on the 0...255 scale, like cv2's uint8 grayscale.
+    return resizeGray(gray, maxEdge: maxEdge, quantize8Bit: quantize8Bit)
+}
+
+/// Area-downscales a 0...255 grayscale plane like the Python `_read_gray`.
+private func resizeGray(_ gray: Plane, maxEdge: Int, quantize8Bit: Bool) -> Plane {
+    let w = gray.width, h = gray.height
     var result = gray
     let longest = max(w, h)
     if maxEdge > 0 && longest > maxEdge {

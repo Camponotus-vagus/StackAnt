@@ -55,6 +55,9 @@ private struct InputSection: View {
                     Text("Open the video again to extract with a different setting.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+            } else if model.stage == .awaitingExtraction {
+                Button("Load Images", systemImage: "photo.stack") { model.extract() }
+                    .disabled(model.isBusy)
             }
         }
     }

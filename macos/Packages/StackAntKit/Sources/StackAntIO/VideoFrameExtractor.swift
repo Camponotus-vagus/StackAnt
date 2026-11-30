@@ -159,8 +159,10 @@ public struct VideoFrameExtractor: Sendable {
                     defer { sourceIndex += 1 }
                     guard sourceIndex % decimation == 0, let pixels = CMSampleBufferGetImageBuffer(sample) else { continue }
 
+                    guard let (bgra, w, h, bpr) = Self.copyBGRA(pixels) else {
+                        throw AVFailure(message: "decoded frame \(sourceIndex) has no pixel data")
+                    }
                     kept += 1
-                    let (bgra, w, h, bpr) = Self.copyBGRA(pixels)
                     if size == nil { size = orientation.isIdentity ? (w, h) : orientation.outputSize(width: w, height: h) }
                     let url = directory.appendingPathComponent(Self.frameName(kept))
                     if inFlight >= maxInFlight {
@@ -193,14 +195,14 @@ public struct VideoFrameExtractor: Sendable {
         return ExtractedFrames(frameURLs: urls, width: size.0, height: size.1, backend: .avFoundation)
     }
 
-    private static func copyBGRA(_ pb: CVPixelBuffer) -> ([UInt8], Int, Int, Int) {
-        CVPixelBufferLockBaseAddress(pb, .readOnly)
+    private static func copyBGRA(_ pb: CVPixelBuffer) -> ([UInt8], Int, Int, Int)? {
+        guard CVPixelBufferLockBaseAddress(pb, .readOnly) == kCVReturnSuccess else { return nil }
         defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
         let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
         let bpr = CVPixelBufferGetBytesPerRow(pb)
-        let base = CVPixelBufferGetBaseAddress(pb)!
+        guard let base = CVPixelBufferGetBaseAddress(pb), bpr >= w * 4 else { return nil }
         let bytes = [UInt8](unsafeUninitializedCapacity: bpr * h) { buf, count in
-            memcpy(buf.baseAddress!, base, bpr * h)
+            if let dst = buf.baseAddress { memcpy(dst, base, bpr * h) }
             count = bpr * h
         }
         return (bytes, w, h, bpr)

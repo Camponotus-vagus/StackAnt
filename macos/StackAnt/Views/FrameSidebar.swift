@@ -12,7 +12,7 @@ struct FrameSidebar: View {
                 } description: {
                     Text(model.stage == .empty
                          ? "Frames appear here once you open a video or a folder."
-                         : "Extract the video to see its frames.")
+                         : model.isVideoInput ? "Extract the video to see its frames." : "Load the folder to see its frames.")
                 }
             } else {
                 List(selection: $model.selectedFrame) {

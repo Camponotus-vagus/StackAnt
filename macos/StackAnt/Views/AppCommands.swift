@@ -40,8 +40,8 @@ struct AppCommands: Commands {
         }
 
         CommandMenu("Stack") {
-            Button("Extract Frames") { model?.extract() }
-                .disabled(model?.stage != .awaitingExtraction || model?.isBusy == true || model?.isVideoInput != true)
+            Button(model?.isVideoInput == false ? "Load Images" : "Extract Frames") { model?.extract() }
+                .disabled(model?.stage != .awaitingExtraction || model?.isBusy == true)
             Button("Stack Frames") { model?.stack() }
                 .keyboardShortcut(.return, modifiers: .command)
                 .disabled(model?.stage != .ready || model?.isBusy == true)

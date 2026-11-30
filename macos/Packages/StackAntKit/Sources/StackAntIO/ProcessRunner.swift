@@ -36,6 +36,31 @@ public enum ProcessRunner {
     }
 }
 
+extension ProcessRunner {
+    /// Children that are running right now, by pid. Quitting the app runs atexit handlers but
+    /// cancels no Task, so without this a focus-stack or ffmpeg child would outlive the app.
+    private static let live = LockedBox<[pid_t: [String]]>([:])
+    private static let exitHook: Void = { atexit { ProcessRunner.killLiveChildren() } }()
+
+    static func register(pid: pid_t, arguments: [String]) {
+        _ = exitHook
+        live.mutate { $0[pid] = arguments }
+    }
+
+    static func unregister(pid: pid_t) {
+        live.mutate { _ = $0.removeValue(forKey: pid) }
+    }
+
+    /// SIGKILLs every live child whose arguments match.
+    static func killLiveChildren(matching predicate: ([String]) -> Bool = { _ in true }) {
+        for (pid, arguments) in live.value where predicate(arguments) { kill(pid, SIGKILL) }
+    }
+
+    static func liveChildren(matching predicate: ([String]) -> Bool = { _ in true }) -> Int {
+        live.value.values.filter(predicate).count
+    }
+}
+
 struct LineSplitter {
     private var buffer = Data()
 
@@ -121,6 +146,7 @@ private final class ProcessSession: @unchecked Sendable {
         try? pipe.fileHandleForWriting.close()
 
         lock.lock()
+        if !terminated { ProcessRunner.register(pid: process.processIdentifier, arguments: arguments) }
         launched = true
         let killNow = cancelled
         lock.unlock()
@@ -166,6 +192,7 @@ private final class ProcessSession: @unchecked Sendable {
     private func processTerminated() {
         lock.lock()
         terminated = true
+        ProcessRunner.unregister(pid: process.processIdentifier)
         lock.unlock()
         finishIfDone()
         // A grandchild that inherited the pipe could hold it open forever.

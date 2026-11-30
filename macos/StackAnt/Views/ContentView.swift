@@ -154,10 +154,9 @@ private struct PrimaryActionButton: View {
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.glassProminent)
             case .awaitingExtraction:
-                Button("Extract", systemImage: "film.stack") { model.extract() }
+                Button(model.isVideoInput ? "Extract" : "Load", systemImage: "film.stack") { model.extract() }
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.glassProminent)
-                    .disabled(!model.isVideoInput)
             case .ready:
                 Button("Stack", systemImage: "square.stack.3d.down.forward") { model.stack() }
                     .labelStyle(.titleAndIcon)

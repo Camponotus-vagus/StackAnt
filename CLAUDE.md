@@ -38,6 +38,18 @@ Full roadmap is in `docs/PLAN.md`. Do not repeat it here.
 - StackAnt is a personal project: keep author metadata unaffiliated (not
   MUSE, the author's employer, whose gear/specimens only provide test data).
 
+## Native macOS app (`macos/`)
+
+Swift 6 + SwiftUI rewrite for macOS 26+ (Liquid Glass); the PyQt6 app stays
+for Windows/Linux. Plan and decisions: `macos/PLAN-macos.md`. All logic lives
+in the SwiftPM package `macos/Packages/StackAntKit` (Core, Logic, Engine with
+the Swift pyramid stacker + Vision alignment, IO with AVFoundation extraction
+and optional ffmpeg/focus-stack, Pipeline, `stackant-cli`); the app in
+`macos/StackAnt` only talks to `StackAntPipeline/PipelineAPI.swift`.
+`project.yml` (xcodegen) is the source of truth, the `.xcodeproj` is generated.
+Test with `swift test` in the package; Debug builds are far too slow on real
+videos (-Onone), use Release for end-to-end runs.
+
 ## Layout
 
 ```

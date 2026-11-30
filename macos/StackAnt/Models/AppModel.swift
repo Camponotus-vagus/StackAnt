@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Observation
 import StackAntCore
+import StackAntLogic
 import StackAntPipeline
 import SwiftUI
 
@@ -264,8 +265,9 @@ final class AppModel {
 
     // MARK: Extraction and scoring
 
+    /// Extracts a video, or (re)loads a folder whose earlier load was cancelled or failed.
     func extract() {
-        guard stage == .awaitingExtraction, isVideoInput else { return }
+        guard stage == .awaitingExtraction, !isBusy else { return }
         startLoad()
     }
 
@@ -273,7 +275,7 @@ final class AppModel {
         guard let source = input else { return }
         let decimation = prefs.settings.extractDecimation
         let title = isVideoInput ? "Extracting frames" : "Loading images"
-        run(title) { [self] in
+        run(title, onFailure: { [self] in abandonLoad() }) { [self] in
             let runner = runner()
             let frames = try await runner.load(source, extractDecimation: decimation, progress: progressHandler())
             try Task.checkCancellation()
@@ -283,6 +285,20 @@ final class AppModel {
             try Task.checkCancellation()
             applyScores(scores, runner: runner)
         }
+    }
+
+    /// A load or scoring pass that did not finish leaves `loaded` without scores, a state
+    /// from which neither Extract nor Stack is reachable. Go back to awaiting extraction and
+    /// drop the partial frames (a 4K video can leave tens of GB in the temp folder).
+    private func abandonLoad() {
+        guard scores.isEmpty else { return }
+        loaded = nil
+        keptMask = []
+        _runner?.cleanup()
+        _runner = nil
+        ThumbnailCache.shared.removeAll()
+        imageCache = [:]
+        refreshPreview()
     }
 
     private func applyScores(_ newScores: [FrameScore], runner: PipelineRunner) {
@@ -314,16 +330,9 @@ final class AppModel {
         #if DEBUG
         if isDemo { demoRefilter(); return }
         #endif
-        let result = runner().filter(
-            scores,
-            k: prefs.filterK,
-            threshold: threshold,
-            cap: capEnabled ? capValue : scores.count
-        )
-        var mask = [Bool](repeating: false, count: scores.count)
-        for index in result.keptIndices where mask.indices.contains(index) { mask[index] = true }
-        for (index, forced) in overrides where mask.indices.contains(index) { mask[index] = forced }
-        keptMask = mask
+        // Manual choices share the cap with the auto-kept frames, as in the Python app.
+        keptMask = FrameFilter.keptMask(
+            for: scores, threshold: threshold, cap: capEnabled ? capValue : nil, overrides: overrides)
     }
 
     func applyAutoThreshold() {
@@ -440,7 +449,9 @@ final class AppModel {
         if !prefs.exportToSourceFolder, !prefs.customExportFolder.isEmpty {
             exportDirectory = URL(fileURLWithPath: prefs.customExportFolder, isDirectory: true)
         } else {
-            exportDirectory = isDirectory.boolValue ? url : url.deletingLastPathComponent()
+            // Beside an image folder, not inside it (like the CLI): a result written into the folder
+            // would be picked up as one more frame the next time the folder is opened.
+            exportDirectory = url.deletingLastPathComponent()
         }
     }
 
@@ -573,7 +584,8 @@ final class AppModel {
         _runner = nil
     }
 
-    private func run(_ title: String, work: @escaping @MainActor () async throws -> Void) {
+    private func run(_ title: String, onFailure: (@MainActor () -> Void)? = nil,
+                     work: @escaping @MainActor () async throws -> Void) {
         guard activity == nil else { return }
         activity = Activity(title: title)
         status = nil
@@ -581,6 +593,7 @@ final class AppModel {
             do {
                 try await work()
             } catch {
+                onFailure?()
                 self?.handleFailure(error)
             }
             self?.activity = nil

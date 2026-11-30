@@ -55,6 +55,23 @@ public enum FrameFilter {
         return picks.sorted()
     }
 
+    /// Kept mask for interactive filtering, as the Python GUI computes it: unreadable frames are
+    /// forced out, manual overrides win over the threshold, and force-included frames use up part
+    /// of the cap (nil or <= 0 = no cap).
+    public static func keptMask(for scored: [FrameScore], threshold: Double, cap: Int?, overrides: [Int: Bool]) -> [Bool] {
+        var state = FilterState(
+            scores: scored.map { isReadable($0) ? ($0.score ?? 0) : 0 },
+            threshold: threshold,
+            decimationTarget: cap)
+        for (index, forced) in overrides where scored.indices.contains(index) {
+            state.manualOverrides[index] = forced
+        }
+        for (index, frame) in scored.enumerated() where !isReadable(frame) {
+            state.manualOverrides[index] = false
+        }
+        return state.keptMask()
+    }
+
     /// Second-stage target: keep everything up to `high`, otherwise the midpoint of `low...high`.
     public static func suggestedDecimationTarget(
         numFrames: Int,
