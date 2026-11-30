@@ -1,0 +1,1 @@
+print("stackant-cli")
