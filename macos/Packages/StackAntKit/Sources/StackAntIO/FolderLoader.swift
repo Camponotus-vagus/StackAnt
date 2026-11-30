@@ -21,12 +21,59 @@ public enum FolderLoader {
     }
 
     public static func imageSize(of url: URL) -> (width: Int, height: Int)? {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-              let w = props[kCGImagePropertyPixelWidth] as? Int,
-              let h = props[kCGImagePropertyPixelHeight] as? Int
-        else { return nil }
-        return (w, h)
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+           let w = props[kCGImagePropertyPixelWidth] as? Int,
+           let h = props[kCGImagePropertyPixelHeight] as? Int {
+            return (w, h)
+        }
+        // ImageIO reports no pixel size for compressed YCbCr TIFFs (what ffmpeg writes for the
+        // Python app), although the engine decodes them; read the size from the first IFD.
+        return tiffSize(of: url)
+    }
+
+    static func tiffSize(of url: URL) -> (width: Int, height: Int)? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        func read(_ offset: UInt64, _ count: Int) -> [UInt8]? {
+            guard (try? handle.seek(toOffset: offset)) != nil,
+                  let data = try? handle.read(upToCount: count), data.count == count else { return nil }
+            return [UInt8](data)
+        }
+        guard let header = read(0, 8) else { return nil }
+        let little: Bool
+        switch (header[0], header[1]) {
+        case (0x49, 0x49): little = true
+        case (0x4D, 0x4D): little = false
+        default: return nil
+        }
+        func u16(_ b: [UInt8], _ i: Int) -> Int {
+            little ? Int(b[i]) | Int(b[i + 1]) << 8 : Int(b[i]) << 8 | Int(b[i + 1])
+        }
+        func u32(_ b: [UInt8], _ i: Int) -> Int {
+            little ? u16(b, i) | u16(b, i + 2) << 16 : u16(b, i) << 16 | u16(b, i + 2)
+        }
+        guard u16(header, 2) == 42 else { return nil }
+        let ifd = UInt64(u32(header, 4))
+        guard let countBytes = read(ifd, 2) else { return nil }
+        let count = u16(countBytes, 0)
+        guard count > 0, let entries = read(ifd + 2, count * 12) else { return nil }
+        var width: Int?
+        var height: Int?
+        for e in 0..<count {
+            let base = e * 12
+            let tag = u16(entries, base)
+            guard tag == 256 || tag == 257 else { continue }
+            let value: Int
+            switch u16(entries, base + 2) {
+            case 3: value = u16(entries, base + 8)
+            case 4: value = u32(entries, base + 8)
+            default: continue
+            }
+            if tag == 256 { width = value } else { height = value }
+        }
+        guard let width, let height, width > 0, height > 0 else { return nil }
+        return (width, height)
     }
 
     // MARK: natural ordering

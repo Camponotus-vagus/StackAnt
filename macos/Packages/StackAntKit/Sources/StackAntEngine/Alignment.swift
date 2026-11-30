@@ -237,7 +237,7 @@ enum Alignment {
     /// Registers `movingGray` (full-resolution, 0...1) against the reference.
     /// Tries a homography first, then a pure translation; returns nil when neither is
     /// plausible and well correlated (the frame is then dropped by the caller).
-    static func estimate(reference: AlignmentReference, movingGray: Plane) throws -> AlignmentEstimate? {
+    static func estimate(reference: AlignmentReference, movingGray: Plane) async throws -> AlignmentEstimate? {
         let dw = reference.downWidth, dh = reference.downHeight
         let down = resizeArea(movingGray, width: dw, height: dh)
         guard let movingImage = AlignmentReference.makeGrayImage(down) else { return nil }
@@ -259,7 +259,7 @@ enum Alignment {
             return AlignmentEstimate(matrix: full, kind: kind, correlation: corr)
         }
 
-        if let w = try homography(reference: reference.image, moving: movingImage) {
+        if let w = try await homography(reference: reference.image, moving: movingImage) {
             let downMatrix = flipped(w, height: dh).normalized() ?? .identity
             if let found = evaluate(downMatrix, kind: .homography, plausible: {
                 homographyIsPlausible($0, width: reference.fullWidth, height: reference.fullHeight)
@@ -267,7 +267,7 @@ enum Alignment {
                 return found
             }
         }
-        if let (tx, ty) = try translation(reference: reference.image, moving: movingImage) {
+        if let (tx, ty) = try await translation(reference: reference.image, moving: movingImage) {
             let downMatrix = flipped(Mat3.translation(tx, ty), height: dh)
             let limit = WarpLimits.maxTranslationFraction * Double(max(reference.fullWidth, reference.fullHeight))
             if let found = evaluate(downMatrix, kind: .translation, plausible: {
@@ -279,24 +279,41 @@ enum Alignment {
         return nil
     }
 
-    /// Reference-to-moving homography in Vision's coordinates (lower-left origin), or nil.
-    static func homography(reference: CGImage, moving: CGImage) throws -> Mat3? {
-        let request = VNHomographicImageRegistrationRequest(targetedCGImage: reference, options: [:])
-        let handler = VNImageRequestHandler(cgImage: moving, options: [:])
-        try handler.perform([request])
-        guard let observation = request.results?.first else { return nil }
-        let w = observation.warpTransform
-        let rows = (0..<3).flatMap { r in (0..<3).map { c in Double(w[c][r]) } }
-        return Mat3(rows)
+    /// Vision runs on its own serial queue, one request at a time, and callers await it.
+    ///
+    /// Called straight from the stacker's workers, Vision blocked cooperative threads while its
+    /// internal parallel work was queued behind them on the same saturated pool: a 160 s stall,
+    /// or a permanent hang once requests outnumbered the pool. Under that contention it also
+    /// returned different matrices for some frames (a cold run fell back to translation, max
+    /// output diff ~2000/65535 between identical runs). Serial requests on a GCD queue give the
+    /// same matrices on every run.
+    private static let visionQueue = DispatchQueue(label: "StackAnt.vision-registration", qos: .userInitiated)
+
+    private static func onVisionQueue<T: Sendable>(_ body: @escaping @Sendable () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            visionQueue.async { continuation.resume(with: Result { try body() }) }
+        }
     }
 
-    static func translation(reference: CGImage, moving: CGImage) throws -> (Double, Double)? {
-        let request = VNTranslationalImageRegistrationRequest(targetedCGImage: reference, options: [:])
-        let handler = VNImageRequestHandler(cgImage: moving, options: [:])
-        try handler.perform([request])
-        guard let observation = request.results?.first as? VNImageTranslationAlignmentObservation else { return nil }
-        let t = observation.alignmentTransform
-        return (Double(t.tx), Double(t.ty))
+    /// Reference-to-moving homography in Vision's coordinates (lower-left origin), or nil.
+    static func homography(reference: CGImage, moving: CGImage) async throws -> Mat3? {
+        try await onVisionQueue {
+            let request = VNHomographicImageRegistrationRequest(targetedCGImage: reference, options: [:])
+            try VNImageRequestHandler(cgImage: moving, options: [:]).perform([request])
+            guard let observation = request.results?.first else { return nil }
+            let w = observation.warpTransform
+            let rows = (0..<3).flatMap { r in (0..<3).map { c in Double(w[c][r]) } }
+            return Mat3(rows)
+        }
+    }
+
+    static func translation(reference: CGImage, moving: CGImage) async throws -> (Double, Double)? {
+        let t: CGAffineTransform? = try await onVisionQueue {
+            let request = VNTranslationalImageRegistrationRequest(targetedCGImage: reference, options: [:])
+            try VNImageRequestHandler(cgImage: moving, options: [:]).perform([request])
+            return (request.results?.first as? VNImageTranslationAlignmentObservation)?.alignmentTransform
+        }
+        return t.map { (Double($0.tx), Double($0.ty)) }
     }
 
     /// Zero-mean normalised correlation between `reference` and `moving` sampled through

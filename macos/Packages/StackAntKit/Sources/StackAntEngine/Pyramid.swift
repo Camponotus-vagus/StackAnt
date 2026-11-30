@@ -89,7 +89,8 @@ final class FusionAccumulator: @unchecked Sendable {
     private var nextIndex = 0
     private var fused: [[Plane]] = []
     private var totals: [Plane] = []
-    private(set) var committed = 0
+    private var committedCount = 0
+    private var peakParkedCount = 0
     private(set) var contributed = 0
     private let onCommitted: @Sendable (Int) -> Void
 
@@ -103,9 +104,24 @@ final class FusionAccumulator: @unchecked Sendable {
         while let entry = pending.removeValue(forKey: nextIndex) {
             if let payload = entry { absorb(payload) }
             nextIndex += 1
-            committed += 1
-            onCommitted(committed)
+            committedCount += 1
+            onCommitted(committedCount)
         }
+        peakParkedCount = max(peakParkedCount, pending.count)
+    }
+
+    /// Frames fused so far (always a prefix of the index range).
+    var committed: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return committedCount
+    }
+
+    /// Most finished frames ever held while waiting for an earlier one.
+    var peakParked: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return peakParkedCount
     }
 
     private func absorb(_ payload: FramePayload) {

@@ -56,6 +56,20 @@ public enum FFmpegCommand {
         return last
     }
 
+    /// Why ffmpeg could not open its input ("Invalid data found when processing input"), or nil
+    /// when the log shows a different kind of failure.
+    public static func openFailureReason(in log: String) -> String? {
+        for line in log.split(whereSeparator: \.isNewline).reversed() {
+            for marker in ["Error opening input: ", "Error opening input file: "] {
+                guard let r = line.range(of: marker) else { continue }
+                let reason = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                if !reason.isEmpty { return reason.prefix(1).lowercased() + reason.dropFirst() }
+            }
+        }
+        if log.contains("does not contain any stream") || log.contains("matches no streams") { return "no video stream" }
+        return nil
+    }
+
     private static func positive(_ value: Any?) -> Double? {
         let d: Double?
         switch value {

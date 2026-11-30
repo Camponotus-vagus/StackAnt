@@ -57,8 +57,14 @@ extension BatchController {
         let name = video.lastPathComponent
 
         reporter.step("extract")
-        let loaded = try await runner.load(.video(video), extractDecimation: settings.extractDecimation) {
-            reporter.progress($0, from: 0, to: 0.40)
+        let loaded: LoadedFrames
+        do {
+            loaded = try await runner.load(.video(video), extractDecimation: settings.extractDecimation) {
+                reporter.progress($0, from: 0, to: 0.40)
+            }
+        } catch StackAntError.unreadableInput(let reason) {
+            // ffmpeg's own output is already in the log; the item gets the short form.
+            throw BatchItemFailure(message: "Not a readable video: \(reason)")
         }
         try Task.checkCancellation()
 
@@ -100,4 +106,10 @@ extension BatchController {
         }
         return written
     }
+}
+
+/// A batch item failure whose text is shown as is (no "Frame extraction failed:" prefix).
+struct BatchItemFailure: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
 }

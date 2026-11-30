@@ -22,25 +22,40 @@ final class Preferences {
         didSet { save() }
     }
     var filterK: Double {
-        didSet { UserDefaults.standard.set(filterK, forKey: Key.filterK) }
+        didSet { defaults.set(filterK, forKey: Key.filterK) }
     }
     var skipExisting: Bool {
-        didSet { UserDefaults.standard.set(skipExisting, forKey: Key.skipExisting) }
+        didSet { defaults.set(skipExisting, forKey: Key.skipExisting) }
     }
     /// true: export next to the source (the Python app's behaviour); false: `customExportFolder`.
     var exportToSourceFolder: Bool {
-        didSet { UserDefaults.standard.set(exportToSourceFolder, forKey: Key.exportToSource) }
+        didSet { defaults.set(exportToSourceFolder, forKey: Key.exportToSource) }
     }
     var customExportFolder: String {
-        didSet { UserDefaults.standard.set(customExportFolder, forKey: Key.exportFolder) }
+        didSet { defaults.set(customExportFolder, forKey: Key.exportFolder) }
     }
     var revealAfterExport: Bool {
-        didSet { UserDefaults.standard.set(revealAfterExport, forKey: Key.reveal) }
+        didSet { defaults.set(revealAfterExport, forKey: Key.reveal) }
     }
     private(set) var recentPaths: [String]
+    private let defaults: UserDefaults
+
+    /// `-StackAntUITest YES` runs on an empty, throwaway defaults domain so UI tests start from
+    /// the factory settings and never touch the user's own.
+    static var isUITest: Bool {
+        ProcessInfo.processInfo.arguments.contains("-StackAntUITest")
+    }
 
     init() {
-        let d = UserDefaults.standard
+        if Self.isUITest {
+            let suite = "io.github.camponotus-vagus.StackAnt.uitest"
+            let volatile = UserDefaults(suiteName: suite) ?? .standard
+            volatile.removePersistentDomain(forName: suite)
+            defaults = volatile
+        } else {
+            defaults = .standard
+        }
+        let d = defaults
         var loaded = BatchSettings(
             method: .pyramid,
             focusParams: FocusStackParams(noOpenCL: true)
@@ -67,17 +82,17 @@ final class Preferences {
         var list = recentPaths.filter { $0 != url.path }
         list.insert(url.path, at: 0)
         recentPaths = Array(list.prefix(10))
-        UserDefaults.standard.set(recentPaths, forKey: Key.recents)
+        defaults.set(recentPaths, forKey: Key.recents)
     }
 
     func clearRecents() {
         recentPaths = []
-        UserDefaults.standard.removeObject(forKey: Key.recents)
+        defaults.removeObject(forKey: Key.recents)
     }
 
     private func save() {
         if let data = try? JSONEncoder().encode(settings) {
-            UserDefaults.standard.set(data, forKey: Key.settings)
+            defaults.set(data, forKey: Key.settings)
         }
     }
 }

@@ -36,3 +36,32 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_HARDENED_RUNTIME: YES
         ENABLE_APP_SANDBOX: NO
+  StackAntUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: StackAntUITests
+    dependencies:
+      - target: StackAnt
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.camponotus-vagus.StackAntUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: StackAnt
+        # The tests copy real footage into per-test folders; the default sandboxed runner can only read.
+        CODE_SIGN_ENTITLEMENTS: StackAntUITests/StackAntUITests.entitlements
+schemes:
+  StackAnt:
+    build:
+      targets:
+        StackAnt: all
+        StackAntUITests: [test]
+    run:
+      config: Debug
+    test:
+      # The pipeline is unusably slow at -Onone on real videos; UI tests drive an optimised app.
+      config: Release
+      targets:
+        - StackAntUITests
+    archive:
+      config: Release

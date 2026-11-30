@@ -4,8 +4,13 @@ import StackAntCore
 import StackAntPipeline
 
 /// State of the Batch window: queue, per-item status and the running Task.
+///
+/// Owned by the app, not the window: closing the Batch window leaves the run going, and
+/// reopening it shows the live queue. Only Cancel or quitting the app stops it.
 @MainActor @Observable
 final class BatchModel {
+    static let shared = BatchModel()
+
     private let prefs = Preferences.shared
 
     private(set) var folder: URL?
@@ -18,6 +23,7 @@ final class BatchModel {
     var showImporter = false
 
     private var task: Task<Void, Never>?
+    private var runCompletion: [@MainActor () -> Void] = []
 
     var doneCount: Int {
         items.filter { [.done, .failed, .skipped, .cancelled].contains($0.status) }.count
@@ -80,7 +86,9 @@ final class BatchModel {
             items[index].outputPaths = []
         }
         summary = nil
+        currentStep = ""
         isRunning = true
+        updateDockTile()
         let controller = BatchController(
             videos: items.map { URL(fileURLWithPath: $0.videoPath) },
             settings: prefs.settings,
@@ -92,9 +100,43 @@ final class BatchModel {
             })
             // Events are delivered through unstructured Tasks; let the last ones land first.
             await Task.yield()
-            self?.isRunning = false
-            self?.task = nil
+            self?.finishRun()
         }
+    }
+
+    private func finishRun() {
+        isRunning = false
+        task = nil
+        updateDockTile()
+        if !NSApplication.shared.isActive {
+            NSApplication.shared.requestUserAttention(.informationalRequest)
+        }
+        let waiting = runCompletion
+        runCompletion = []
+        for done in waiting { done() }
+    }
+
+    /// Cancels a running batch and calls `completion` once it has stopped (immediately when idle).
+    func cancel(then completion: @escaping @MainActor () -> Void) {
+        guard isRunning else {
+            completion()
+            return
+        }
+        runCompletion.append(completion)
+        cancel()
+    }
+
+    /// "3/10" on the Dock icon while a batch runs, so it stays visible with the window closed.
+    private func updateDockTile() {
+        let tile = NSApplication.shared.dockTile
+        tile.badgeLabel = isRunning ? "\(doneCount)/\(items.count)" : nil
+        tile.display()
+    }
+
+    /// Short state for menus: nil when idle.
+    var menuStatus: String? {
+        guard isRunning else { return nil }
+        return "\(doneCount) of \(items.count) done"
     }
 
     func cancel() {
@@ -109,6 +151,7 @@ final class BatchModel {
             if let index = items.firstIndex(where: { $0.id == item.id }) {
                 items[index] = item
             }
+            if isRunning { updateDockTile() }
             if item.status == .running {
                 currentStep = "\(URL(fileURLWithPath: item.videoPath).lastPathComponent): \(item.step)"
             }
@@ -129,6 +172,4 @@ final class BatchModel {
         guard !urls.isEmpty else { return }
         NSWorkspace.shared.activateFileViewerSelecting(urls)
     }
-
-    func shutdown() { task?.cancel() }
 }

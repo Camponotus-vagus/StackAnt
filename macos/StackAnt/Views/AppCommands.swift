@@ -3,6 +3,7 @@ import StackAntCore
 import SwiftUI
 
 struct AppCommands: Commands {
+    let batch: BatchModel
     @FocusedValue(\.appModel) private var model: AppModel?
     @Environment(\.openWindow) private var openWindow
     private var prefs: Preferences { .shared }
@@ -29,8 +30,10 @@ struct AppCommands: Commands {
             }
             .disabled(model == nil || model?.isBusy == true)
             Divider()
-            Button("Batch…") { openWindow(id: WindowID.batch) }
+            Button(batch.menuStatus.map { "Batch (\($0))…" } ?? "Batch…") { openWindow(id: WindowID.batch) }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
+            Button("Cancel Batch") { batch.cancel() }
+                .disabled(!batch.isRunning)
         }
 
         CommandGroup(after: .importExport) {

@@ -230,4 +230,53 @@ import Testing
         }
         #expect(outputs[0] == outputs[1])
     }
+
+    @Test func slowFrameKeepsParkedFramesBoundedAndOutputUnchanged() async throws {
+        let dir = try TestSupport.tempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var urls: [URL] = []
+        for i in 0..<24 {
+            let url = dir.appendingPathComponent("f\(i).tif")
+            let base = TestSupport.rgbTexture(width: 96, height: 64, seed: 90)
+            try TestSupport.writeFrame(i % 2 == 0 ? base : base.map { TestSupport.blurred($0, radius: 1 + i % 3) }, to: url)
+            urls.append(url)
+        }
+        let schedule = StackSchedule(workers: 3, outstanding: 5)
+        let started = LogBuffer()
+        let slowIndex = 1
+        let slow = dir.appendingPathComponent("slow.tif")
+        let run = try await PyramidStacker.stack(
+            frameURLs: urls, params: PyramidParams(align: false), outputURL: slow, schedule: schedule,
+            beforeFrame: { index in
+                started.add(.info, "\(index)")
+                if index == slowIndex { try? await Task.sleep(for: .milliseconds(400)) }
+            },
+            progress: { _ in }, log: { _, _ in })
+        #expect(run.peakOutstanding <= schedule.outstanding, "outstanding \(run.peakOutstanding)")
+        #expect(run.peakParked <= schedule.outstanding - 1, "parked \(run.peakParked)")
+        // The other workers kept going while frame 1 was stuck (parallelism kept), up to the cap.
+        #expect(run.peakParked >= 3, "parked \(run.peakParked)")
+        #expect(started.all.count == urls.count)
+
+        let plain = dir.appendingPathComponent("plain.tif")
+        _ = try await PyramidStacker.stack(frameURLs: urls, params: PyramidParams(align: false), outputURL: plain,
+                                           progress: { _ in }, log: { _, _ in })
+        #expect(try Data(contentsOf: slow) == Data(contentsOf: plain))
+    }
+
+    @Test func scheduleKeepsPeakMemoryInsideTheBudget() {
+        let gib: UInt64 = 1 << 30
+        for (pixels, cores, memory) in [(3840 * 2160, 10, 32 * gib), (1920 * 1080, 10, 32 * gib),
+                                         (3840 * 2160, 10, 8 * gib), (8000 * 6000, 4, 16 * gib),
+                                         (640 * 480, 2, 8 * gib)] {
+            let s = PyramidStacker.schedule(pixels: pixels, cores: cores, physicalMemory: memory)
+            let budget = min(Double(memory) / 8, 4.0 * Double(gib))
+            let peak = Double(pixels) * (Double(s.workers) * PyramidStacker.inFlightBytesPerPixel
+                + Double(s.outstanding - s.workers) * PyramidStacker.parkedBytesPerPixel)
+            #expect(s.workers >= 1 && s.outstanding >= s.workers && s.outstanding <= 2 * s.workers)
+            if s.workers > 1 { #expect(peak <= budget, "\(pixels) px: \(s) peaks at \(peak / 1e6) MB") }
+        }
+        #expect(PyramidStacker.schedule(pixels: 1920 * 1080, cores: 10, physicalMemory: 32 * gib)
+            == StackSchedule(workers: 9, outstanding: 18))
+    }
 }

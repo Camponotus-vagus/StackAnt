@@ -19,6 +19,22 @@ public enum PyramidStacker {
         progress: @escaping @Sendable (StageProgress) -> Void,
         log: @escaping LogSink
     ) async throws -> (width: Int, height: Int) {
+        let run = try await stack(frameURLs: frameURLs, params: params, outputURL: outputURL, schedule: nil,
+                                  beforeFrame: nil, progress: progress, log: log)
+        return (run.width, run.height)
+    }
+
+    /// `schedule` overrides the memory-derived one and `beforeFrame` runs in each frame's task
+    /// before it is decoded (both for tests).
+    static func stack(
+        frameURLs: [URL],
+        params: PyramidParams,
+        outputURL: URL,
+        schedule override: StackSchedule?,
+        beforeFrame: (@Sendable (Int) async -> Void)?,
+        progress: @escaping @Sendable (StageProgress) -> Void,
+        log: @escaping LogSink
+    ) async throws -> StackRun {
         guard !frameURLs.isEmpty else { throw StackAntError.stackingFailed("at least one input frame is required") }
         try cancellationCheck()
         let n = frameURLs.count
@@ -50,21 +66,32 @@ public enum PyramidStacker {
             counters: counters, log: log
         )
 
-        let window = concurrencyWindow(pixels: width * height)
+        let schedule = override ?? Self.schedule(pixels: width * height)
+        var peakOutstanding = 0
         try await withThrowingTaskGroup(of: Void.self) { group in
             var next = 0
-            func launch() {
-                let index = next
-                next += 1
-                group.addTask {
-                    let payload = try processFrame(index: index, context: context)
-                    accumulator.submit(index: index, payload: payload)
+            var running = 0
+            // Frames are fused in index order, so a frame finished ahead of a slower predecessor
+            // parks its pyramid until that one lands. Capping launched-but-uncommitted frames
+            // bounds parked + in-flight memory no matter how uneven the frame times are.
+            func launchAll() {
+                while next < n && running < schedule.workers && next - accumulator.committed < schedule.outstanding {
+                    let index = next
+                    next += 1
+                    running += 1
+                    peakOutstanding = max(peakOutstanding, next - accumulator.committed)
+                    group.addTask {
+                        if let beforeFrame { await beforeFrame(index) }
+                        let payload = try await processFrame(index: index, context: context)
+                        accumulator.submit(index: index, payload: payload)
+                    }
                 }
             }
             progress(StageProgress(fraction: 0.05, label: "Aligning + fusing frames"))
-            while next < min(window, n) { launch() }
+            launchAll()
             while try await group.next() != nil {
-                if next < n { launch() }
+                running -= 1
+                launchAll()
             }
         }
         try cancellationCheck()
@@ -89,17 +116,43 @@ public enum PyramidStacker {
         progress(StageProgress(fraction: 0.95, label: "Writing output"))
         try writeTIFF(planes: fused, bits: 16, to: outputURL)
         progress(StageProgress(fraction: 1, label: "Done"))
-        return (width, height)
+        return StackRun(width: width, height: height, peakOutstanding: peakOutstanding,
+                        peakParked: accumulator.peakParked)
     }
 
-    /// Frames processed concurrently: bounded by cores (one is left to the UI) and by a
-    /// memory budget, since a frame in flight costs roughly 70 bytes per pixel.
-    static func concurrencyWindow(pixels: Int) -> Int {
-        let cores = ProcessInfo.processInfo.activeProcessorCount
-        let budget = min(Double(ProcessInfo.processInfo.physicalMemory) / 8, 4.0 * 1024 * 1024 * 1024)
-        let byMemory = Int(budget / (Double(pixels) * 72))
-        return max(1, min(max(cores - 1, 1), byMemory))
+    /// Bytes per pixel of a frame being decoded, aligned and weighted.
+    static let inFlightBytesPerPixel = 72.0
+    /// Bytes per pixel of a finished weighted pyramid (3 colour + 1 weight pyramid, 4/3 x Float32).
+    static let parkedBytesPerPixel = 22.0
+
+    /// Workers are bounded by cores (one is left to the UI) and by a memory budget; frames
+    /// finished out of order may park only in whatever budget the workers leave over, so the
+    /// peak is at most workers x 72 + (outstanding - workers) x 22 bytes per pixel.
+    static func schedule(pixels: Int,
+                         cores: Int = ProcessInfo.processInfo.activeProcessorCount,
+                         physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory) -> StackSchedule {
+        let budget = min(Double(physicalMemory) / 8, 4.0 * 1024 * 1024 * 1024)
+        let px = Double(max(pixels, 1))
+        let byMemory = Int(budget / (px * inFlightBytesPerPixel))
+        let workers = max(1, min(max(cores - 1, 1), byMemory))
+        let spare = max(0, budget - Double(workers) * px * inFlightBytesPerPixel)
+        let parked = min(workers, Int(spare / (px * parkedBytesPerPixel)))
+        return StackSchedule(workers: workers, outstanding: workers + parked)
     }
+}
+
+struct StackSchedule: Equatable, Sendable {
+    /// Frames processed concurrently.
+    let workers: Int
+    /// Frames launched but not yet fused (in flight + parked); never below `workers`.
+    let outstanding: Int
+}
+
+struct StackRun: Sendable {
+    let width: Int
+    let height: Int
+    let peakOutstanding: Int
+    let peakParked: Int
 }
 
 private struct FrameContext: Sendable {
@@ -116,7 +169,7 @@ private struct FrameContext: Sendable {
 }
 
 /// Loads, aligns and weights one frame; nil means the frame was dropped.
-private func processFrame(index: Int, context c: FrameContext) throws -> FramePayload? {
+private func processFrame(index: Int, context c: FrameContext) async throws -> FramePayload? {
     try cancellationCheck()
     var planes: [Plane]
     var mask: Plane?
@@ -136,7 +189,7 @@ private func processFrame(index: Int, context c: FrameContext) throws -> FramePa
             let gray = grayPlane(r: planes[0], g: planes[1], b: planes[2])
             let estimate: AlignmentEstimate?
             do {
-                estimate = try Alignment.estimate(reference: alignment, movingGray: gray)
+                estimate = try await Alignment.estimate(reference: alignment, movingGray: gray)
             } catch {
                 c.log(.warning, "\(c.urls[index].lastPathComponent): registration failed (\(error.localizedDescription))")
                 estimate = nil

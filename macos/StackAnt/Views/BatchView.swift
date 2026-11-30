@@ -15,6 +15,7 @@ struct BatchView: View {
                     Text("Every video in the folder is extracted, filtered, stacked and exported next to its source.")
                 } actions: {
                     Button("Choose Folder…") { model.showImporter = true }
+                        .accessibilityIdentifier("batch.empty.chooseFolder")
                 }
             } else {
                 queue
@@ -28,24 +29,30 @@ struct BatchView: View {
                 Button("Choose Folder", systemImage: "folder") { model.showImporter = true }
                     .disabled(model.isRunning)
                     .help("Choose a folder of videos")
+                    .accessibilityIdentifier("batch.chooseFolder")
             }
             ToolbarItem(placement: .primaryAction) {
                 Button("Remove", systemImage: "minus.circle") { model.removeSelected() }
                     .disabled(model.isRunning || model.selection.isEmpty)
                     .help("Remove the selected videos from the queue")
+                    .accessibilityIdentifier("batch.remove")
             }
             ToolbarSpacer(.fixed, placement: .primaryAction)
             ToolbarItem(placement: .primaryAction) {
                 if model.isRunning {
                     Button("Cancel", systemImage: "xmark") { model.cancel() }
                         .labelStyle(.titleAndIcon)
+                        .help("Stop the batch after the current step")
+                        .accessibilityIdentifier("batch.cancel")
                 } else {
                     Button("Run", systemImage: "play.fill") { model.start() }
                         .labelStyle(.titleAndIcon)
                         .buttonStyle(.glassProminent)
                         .disabled(!model.canRun)
+                        .accessibilityIdentifier("batch.run")
                 }
             }
+            .sharedBackgroundVisibility(.hidden)
         }
         .fileImporter(isPresented: $model.showImporter, allowedContentTypes: [.folder]) {
             model.chooseFolder($0.map { [$0] })
@@ -58,7 +65,6 @@ struct BatchView: View {
         }
         .onChange(of: prefs.skipExisting) { model.refreshSkipPreview() }
         .onChange(of: prefs.settings.export) { model.refreshSkipPreview() }
-        .onDisappear { model.shutdown() }
     }
 
     private var queue: some View {
@@ -66,10 +72,12 @@ struct BatchView: View {
             TableColumn("Video") { item in
                 Text(URL(fileURLWithPath: item.videoPath).lastPathComponent)
                     .lineLimit(1).truncationMode(.middle)
+                    .accessibilityIdentifier("batch.row.\(URL(fileURLWithPath: item.videoPath).lastPathComponent)")
             }
             TableColumn("Status") { item in
                 StatusLabel(status: model.willSkip.contains(item.videoPath) && item.status == .pending ? nil : item.status,
                             willSkip: model.willSkip.contains(item.videoPath) && item.status == .pending)
+                .accessibilityIdentifier("batch.status.\(URL(fileURLWithPath: item.videoPath).lastPathComponent)")
             }
             .width(min: 90, ideal: 110, max: 140)
             TableColumn("Detail") { item in
@@ -84,6 +92,7 @@ struct BatchView: View {
             }
         }
         .onDeleteCommand { model.removeSelected() }
+        .accessibilityIdentifier("batch.queue")
     }
 
     private func detail(for item: BatchItem) -> String {
@@ -100,9 +109,11 @@ struct BatchView: View {
                     .lineLimit(2)
                 Spacer()
                 SettingsLink { Text("Settings…") }
+                    .accessibilityIdentifier("batch.settings")
             }
             Toggle("Skip videos that are already exported", isOn: $prefs.skipExisting)
                 .disabled(model.isRunning)
+                .accessibilityIdentifier("batch.skipExisting")
             if model.isRunning || model.doneCount > 0 {
                 ProgressView(value: model.fraction) {
                     Text(model.isRunning
@@ -112,8 +123,14 @@ struct BatchView: View {
                 } currentValueLabel: {
                     Text("\(model.doneCount) of \(model.items.count)").monospacedDigit()
                 }
+                .accessibilityIdentifier("batch.progress")
             } else if let summary = model.summary {
                 Text(summary).font(.callout)
+                    .accessibilityIdentifier("batch.summary")
+            }
+            if model.isRunning {
+                Text("You can close this window; the batch keeps running and shows its progress on the Dock icon.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .padding(16)

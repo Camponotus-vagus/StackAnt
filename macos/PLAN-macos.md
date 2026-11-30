@@ -42,4 +42,9 @@ macos/
 ```bash
 cd macos/Packages/StackAntKit && swift test
 cd macos && xcodegen generate && xcodebuild -scheme StackAnt -derivedDataPath build/dd build
+cd macos && xcodebuild test -scheme StackAnt -derivedDataPath build/dd   # XCUITests, Release app
 ```
+
+UI tests (`StackAntUITests`) drive the Release app on real footage; fixture setup is in the
+header of `StackAntUITests.swift`. Test hooks: `-StackAntUITest YES` (throwaway defaults),
+`-StackAntUITestInput <path>`, `-StackAntUITestBatchFolder <path>`, `-StackAntAppearance light|dark`.

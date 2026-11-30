@@ -56,6 +56,15 @@ public enum ImageFile {
 
     /// Thumbnail whose longest edge is at most `maxPixels`, with EXIF orientation applied.
     public static func thumbnail(_ url: URL, maxPixels: Int) -> CGImage? {
+        if let decoded = try? TIFFDecoder.decodeIfPreferred(url) {
+            return cgImage(from: Plane.interleave(decoded.planes), maxPixels: max(maxPixels, 1))
+        }
+        if let thumb = imageIOThumbnail(url, maxPixels: maxPixels) { return thumb }
+        guard let decoded = try? TIFFDecoder.decode(url) else { return nil }
+        return cgImage(from: Plane.interleave(decoded.planes), maxPixels: max(maxPixels, 1))
+    }
+
+    private static func imageIOThumbnail(_ url: URL, maxPixels: Int) -> CGImage? {
         let options: [CFString: Any] = [kCGImageSourceShouldCache: false]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, options as CFDictionary) else { return nil }
         let thumbOptions: [CFString: Any] = [
@@ -121,7 +130,13 @@ struct DecodedPlanes {
 }
 
 func decodePlanes(_ url: URL) throws -> DecodedPlanes {
-    try decodePlanes(try decodeCGImage(url), url: url)
+    if let decoded = try TIFFDecoder.decodeIfPreferred(url) { return decoded }
+    do {
+        return try decodePlanes(try decodeCGImage(url), url: url)
+    } catch {
+        guard let decoded = try? TIFFDecoder.decode(url) else { throw error }
+        return decoded
+    }
 }
 
 private func decodePlanes(_ cg: CGImage, url: URL) throws -> DecodedPlanes {
@@ -313,9 +328,15 @@ private func renderFallback(_ cg: CGImage, url: URL) throws -> DecodedPlanes {
 /// Values are on the 0...255 scale. With `quantize8Bit` they sit on the integer grid
 /// exactly as cv2 would produce them; without it they keep full precision.
 func decodeGray(_ url: URL, maxEdge: Int, quantize8Bit: Bool) throws -> Plane {
-    let cg = try decodeCGImage(url)
-    if quantize8Bit, let gray = readGray8(cg) { return resizeGray(gray, maxEdge: maxEdge, quantize8Bit: true) }
-    let decoded = try decodePlanes(cg, url: url)
+    let decoded: DecodedPlanes
+    if let inHouse = try TIFFDecoder.decodeIfPreferred(url) {
+        decoded = inHouse
+    } else if let cg = try? decodeCGImage(url) {
+        if quantize8Bit, let gray = readGray8(cg) { return resizeGray(gray, maxEdge: maxEdge, quantize8Bit: true) }
+        decoded = try decodePlanes(cg, url: url)
+    } else {
+        decoded = try TIFFDecoder.decode(url)
+    }
     return grayPlane(from: decoded.planes, maxEdge: maxEdge, quantize8Bit: quantize8Bit)
 }
 

@@ -71,13 +71,13 @@ import Testing
         #expect(noMask == nil)
     }
 
-    @Test func visionRecoversRotationScaleAndShift() throws {
+    @Test func visionRecoversRotationScaleAndShift() async throws {
         let w = 1600, h = 1100
         let ref = TestSupport.texture(width: w, height: h, seed: 11)
         let truth = similarity(width: w, height: h, degrees: 1.0, scale: 1.02, shift: (9.5, -4.2))
         let moving = makeMoving(ref, mapping: truth)
         let reference = try #require(AlignmentReference(referenceGray: ref))
-        let estimate = try #require(try Alignment.estimate(reference: reference, movingGray: moving))
+        let estimate = try #require(try await Alignment.estimate(reference: reference, movingGray: moving))
         #expect(estimate.kind == .homography)
         let err = maxError(estimate.matrix, truth, width: w, height: h)
         print("homography max error px:", err, "correlation", estimate.correlation)
@@ -85,37 +85,56 @@ import Testing
         #expect(estimate.correlation > 0.9)
     }
 
-    @Test func visionRecoversPureTranslationSign() throws {
+    @Test func visionRecoversPureTranslationSign() async throws {
         let w = 1000, h = 700
         let ref = TestSupport.texture(width: w, height: h, seed: 12)
         let truth = Mat3.translation(14, -9)
         let moving = makeMoving(ref, mapping: truth)
         let reference = try #require(AlignmentReference(referenceGray: ref))
-        let estimate = try #require(try Alignment.estimate(reference: reference, movingGray: moving))
+        let estimate = try #require(try await Alignment.estimate(reference: reference, movingGray: moving))
         let err = maxError(estimate.matrix, truth, width: w, height: h)
         print("translation case: kind", estimate.kind, "max error px:", err)
         #expect(err < 0.5)
         // The translational request alone must follow the same sign convention.
         let down = AlignmentReference.makeGrayImage(moving)!
-        let (tx, ty) = try #require(try Alignment.translation(reference: reference.image, moving: down))
+        let (tx, ty) = try #require(try await Alignment.translation(reference: reference.image, moving: down))
         #expect(abs(tx - 14) <= 1.5)
         #expect(abs(ty - 9) <= 1.5)   // lower-left origin flips y
     }
 
-    @Test func identityFramesGiveIdentityWarp() throws {
+    @Test func identityFramesGiveIdentityWarp() async throws {
         let w = 900, h = 600
         let ref = TestSupport.texture(width: w, height: h, seed: 13)
         let reference = try #require(AlignmentReference(referenceGray: ref))
-        let estimate = try #require(try Alignment.estimate(reference: reference, movingGray: TestSupport.blurred(ref, radius: 1)))
+        let estimate = try #require(try await Alignment.estimate(reference: reference, movingGray: TestSupport.blurred(ref, radius: 1)))
         #expect(maxCornerDisplacement(estimate.matrix, width: w, height: h) < 0.5)
     }
 
-    @Test func unrelatedFramesAreRejected() throws {
+    @Test func unrelatedFramesAreRejected() async throws {
         let w = 700, h = 500
         let ref = TestSupport.texture(width: w, height: h, seed: 14)
         let other = TestSupport.texture(width: w, height: h, seed: 99)
         let reference = try #require(AlignmentReference(referenceGray: ref))
-        let estimate = try Alignment.estimate(reference: reference, movingGray: other)
+        let estimate = try await Alignment.estimate(reference: reference, movingGray: other)
         #expect(estimate == nil, "estimate: \(String(describing: estimate))")
+    }
+
+    /// More concurrent registrations than the cooperative pool has threads: without the Vision gate
+    /// every pool thread blocked inside Vision while its internal work waited for a pool thread: a hang.
+    @Test(.timeLimit(.minutes(1))) func concurrentRegistrationsCompleteAndAgree() async throws {
+        let w = 640, h = 480
+        let ref = TestSupport.texture(width: w, height: h, seed: 13)
+        let reference = try #require(AlignmentReference(referenceGray: ref))
+        let moving = makeMoving(ref, mapping: similarity(width: w, height: h, degrees: 0.5, scale: 1.01, shift: (4, -3)))
+        let serial = try #require(try await Alignment.estimate(reference: reference, movingGray: moving))
+        let count = ProcessInfo.processInfo.activeProcessorCount * 3
+        let results = try await withThrowingTaskGroup(of: AlignmentEstimate?.self) { group in
+            for _ in 0..<count { group.addTask { try await Alignment.estimate(reference: reference, movingGray: moving) } }
+            var all: [AlignmentEstimate?] = []
+            for try await r in group { all.append(r) }
+            return all
+        }
+        #expect(results.count == count)
+        #expect(results.allSatisfy { $0?.matrix == serial.matrix && $0?.kind == serial.kind })
     }
 }

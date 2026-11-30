@@ -6,6 +6,9 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @State private var model = AppModel()
     @State private var dropTargeted = false
+    @Environment(\.openWindow) private var openWindow
+    /// Only the first window opens the launch-argument input, not every new window.
+    @MainActor private static var didOpenUITestInput = false
 
     var body: some View {
         NavigationSplitView {
@@ -49,6 +52,13 @@ struct ContentView: View {
             Text("\(model.pendingOverwrite.joined(separator: ", ")) already exists in the destination folder.")
         }
         .focusedSceneValue(\.appModel, model)
+        .task {
+            AppLifecycle.openWindow = openWindow
+            if let url = AppModel.uiTestInput, !Self.didOpenUITestInput {
+                Self.didOpenUITestInput = true
+                model.open([url])
+            }
+        }
         #if DEBUG
         .task {
             if AppModel.demoRequested { model.loadDemo() }
@@ -102,6 +112,7 @@ struct MainToolbar: ToolbarContent {
                 model.presentImporter(.video)
             }
             .disabled(model.isBusy)
+            .accessibilityIdentifier("toolbar.open")
             .help("Open a video or a folder of images")
         }
 
@@ -111,6 +122,7 @@ struct MainToolbar: ToolbarContent {
                 .help(model.focusStackUsable
                       ? "Stack with both methods and compare the results"
                       : "Compare needs focus-stack, which is not installed")
+                .accessibilityIdentifier("toolbar.compare")
         }
 
         ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -118,6 +130,8 @@ struct MainToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             PrimaryActionButton(model: model)
         }
+        // The prominent button carries its own glass; a shared capsule around it would double it.
+        .sharedBackgroundVisibility(.hidden)
 
         ToolbarSpacer(.fixed, placement: .primaryAction)
 
@@ -125,8 +139,10 @@ struct MainToolbar: ToolbarContent {
             Button("Export", systemImage: "square.and.arrow.up") { model.export() }
                 .disabled(!model.canExport)
                 .help("Export the stacked image")
+                .accessibilityIdentifier("toolbar.export")
             Button("Log", systemImage: "text.alignleft") { openWindow(id: WindowID.log) }
                 .help("Show the log")
+                .accessibilityIdentifier("toolbar.log")
         }
 
         ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -134,6 +150,7 @@ struct MainToolbar: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             Button("Inspector", systemImage: "sidebar.trailing") { model.showInspector.toggle() }
                 .help("Show or hide the inspector")
+                .accessibilityIdentifier("toolbar.inspector")
         }
     }
 }
@@ -147,21 +164,25 @@ private struct PrimaryActionButton: View {
             Button("Cancel", systemImage: "xmark") { model.cancel() }
                 .labelStyle(.titleAndIcon)
                 .help("Cancel the running step")
+                .accessibilityIdentifier("toolbar.cancel")
         } else {
             switch model.stage {
             case .empty:
                 Button("Open", systemImage: "folder") { model.presentImporter(.video) }
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.glassProminent)
+                    .accessibilityIdentifier("toolbar.openPrimary")
             case .awaitingExtraction:
                 Button(model.isVideoInput ? "Extract" : "Load", systemImage: "film.stack") { model.extract() }
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.glassProminent)
+                    .accessibilityIdentifier("toolbar.extract")
             case .ready:
                 Button("Stack", systemImage: "square.stack.3d.down.forward") { model.stack() }
                     .labelStyle(.titleAndIcon)
                     .buttonStyle(.glassProminent)
                     .disabled(model.keptCount == 0)
+                    .accessibilityIdentifier("toolbar.stack")
             }
         }
     }

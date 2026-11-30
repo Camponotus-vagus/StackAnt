@@ -35,31 +35,39 @@ private struct EmptyInputView: View {
         } actions: {
             HStack {
                 Button("Open Video…") { model.presentImporter(.video) }
+                    .accessibilityIdentifier("preview.empty.openVideo")
                 Button("Open Folder…") { model.presentImporter(.folder) }
+                    .accessibilityIdentifier("preview.empty.openFolder")
             }
         }
     }
 }
 
-/// Floating controls over the image: the only place glass is applied directly.
+/// Floating controls over the image: the only place glass is applied directly. One container
+/// so neighbouring shapes sample each other and morph as they appear and disappear.
 private struct PreviewOverlay: View {
     let model: AppModel
+    @Namespace private var glass
 
     var body: some View {
-        GlassEffectContainer(spacing: 14) {
-            VStack(spacing: 10) {
+        GlassEffectContainer(spacing: 12) {
+            VStack(spacing: 12) {
                 if let activity = model.activity {
                     ActivityPill(activity: activity) { model.cancel() }
+                        .glassEffectID("message", in: glass)
                 } else if let status = model.status {
                     StatusPill(status: status, model: model)
+                        .glassEffectID("message", in: glass)
                 }
-                if model.display != nil { ViewHUD(model: model) }
+                if model.display != nil { ViewHUD(model: model, glass: glass) }
             }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 16)
         .animation(.smooth, value: model.activity != nil)
         .animation(.smooth, value: model.status)
+        .animation(.smooth, value: model.shownResult != nil)
+        .animation(.smooth, value: model.results.count)
     }
 }
 
@@ -86,12 +94,14 @@ private struct ActivityPill: View {
             Button("Cancel", action: cancel)
                 .buttonStyle(.borderless)
                 .keyboardShortcut(.cancelAction)
+                .accessibilityIdentifier("preview.activity.cancel")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 18)
         .padding(.vertical, 10)
         .glassEffect(.regular, in: .capsule)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(activity.title), \(Int((activity.progress?.fraction ?? 0) * 100)) percent")
+        .accessibilityIdentifier("preview.activity")
     }
 }
 
@@ -101,82 +111,110 @@ private struct StatusPill: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: status.isError ? "exclamationmark.triangle.fill" : "info.circle")
-                .foregroundStyle(status.isError ? Color.orange : Color.secondary)
+            Image(systemName: icon)
+                .foregroundStyle(status.isError ? Color.orange : status.revealURLs.isEmpty ? Color.secondary : Color.green)
+                .imageScale(.large)
             Text(status.text)
                 .font(.callout)
                 .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
+                // Hug short messages; wrap long ones at a readable width instead of a wide capsule.
+                .frame(maxWidth: 520, alignment: .leading)
+                .fixedSize()
+                .accessibilityIdentifier("preview.status.text")
             if !status.revealURLs.isEmpty {
                 Button("Show in Finder") {
                     NSWorkspace.shared.activateFileViewerSelecting(status.revealURLs)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.glassProminent)
+                .controlSize(.small)
+                .accessibilityIdentifier("preview.status.reveal")
             }
-            Button {
+            Button("Dismiss", systemImage: "xmark") {
                 model.dismissStatus(status.id)
-            } label: {
-                Image(systemName: "xmark")
             }
+            .labelStyle(.iconOnly)
             .buttonStyle(.borderless)
             .help("Dismiss")
             .accessibilityLabel("Dismiss message")
+            .accessibilityIdentifier("preview.status.dismiss")
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 18)
+        .padding(.trailing, 14)
         .padding(.vertical, 10)
-        .frame(maxWidth: 640)
-        .glassEffect(.regular, in: .rect(cornerRadius: 22))
+        .glassEffect(.regular, in: .capsule)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("preview.status")
         .task(id: status.id) {
+            // An export banner keeps its Show in Finder action around longer than plain notes.
             guard !status.isError else { return }
-            try? await Task.sleep(for: .seconds(10))
+            try? await Task.sleep(for: .seconds(status.revealURLs.isEmpty ? 10 : 20))
             model.dismissStatus(status.id)
         }
     }
+
+    private var icon: String {
+        if status.isError { return "exclamationmark.triangle.fill" }
+        return status.revealURLs.isEmpty ? "info.circle" : "checkmark.circle.fill"
+    }
 }
 
+/// View controls under the image: what to show (result/frame, which method) in one glass
+/// group, zoom in another, so each cluster reads as one control.
 private struct ViewHUD: View {
     @Bindable var model: AppModel
+    let glass: Namespace.ID
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 20) {
             if model.shownResult != nil {
-                Picker("Show", selection: $model.showInputFrame) {
-                    Text("Result").tag(false)
-                    Text("Frame").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 130)
-                .padding(5)
-                .glassEffect(.regular, in: .capsule)
-                .help("Switch between the stacked result and the selected input frame (V)")
-            }
-            if model.results.count > 1, !model.showsFrame {
-                Picker("Method", selection: Binding(
-                    get: { model.shownMethod ?? .pyramid },
-                    set: { model.showMethod($0) }
-                )) {
-                    ForEach([StackMethod.pyramid, .focusStack], id: \.self) { method in
-                        Text(method.title).tag(method)
+                HStack(spacing: 8) {
+                    Picker("Show", selection: $model.showInputFrame) {
+                        Text("Result").tag(false)
+                        Text("Frame").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("Switch between the stacked result and the selected input frame (V)")
+                    .accessibilityIdentifier("preview.resultFrameToggle")
+                    if model.results.count > 1, !model.showsFrame {
+                        Picker("Method", selection: Binding(
+                            get: { model.shownMethod ?? .pyramid },
+                            set: { model.showMethod($0) }
+                        )) {
+                            ForEach([StackMethod.pyramid, .focusStack], id: \.self) { method in
+                                Text(method.title).tag(method)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
+                        .help("Compare the results of both methods")
+                        .accessibilityIdentifier("preview.methodPicker")
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 200)
-                .padding(5)
-                .glassEffect(.regular, in: .capsule)
-                .help("Compare the results of both methods")
+                .padding(6)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .glassEffectID("view", in: glass)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: 2) {
                 Button("Zoom Out", systemImage: "minus.magnifyingglass") { model.zoomOut() }
                     .disabled(model.zoom <= 1)
+                    .accessibilityIdentifier("preview.zoomOut")
                 Button("Fit", systemImage: "arrow.up.left.and.down.right.magnifyingglass") { model.zoomToFit() }
+                    .accessibilityIdentifier("preview.zoomFit")
                 Button("Actual Size", systemImage: "1.magnifyingglass") { model.zoomToActualSize() }
+                    .accessibilityIdentifier("preview.zoomActual")
                 Button("Zoom In", systemImage: "plus.magnifyingglass") { model.zoomIn() }
+                    .accessibilityIdentifier("preview.zoomIn")
             }
             .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .controlSize(.regular)
+            .buttonStyle(.borderless)
+            .imageScale(.large)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffectID("zoom", in: glass)
         }
         .accessibilityElement(children: .contain)
     }
@@ -199,7 +237,7 @@ struct ZoomableImage: View {
         GeometryReader { geo in
             let fit = Self.fitSize(of: display.image, in: geo.size)
             ScrollView([.horizontal, .vertical]) {
-                Image(decorative: display.image, scale: 1)
+                Image(display.image, scale: 1, label: Text(model.previewDescription))
                     .resizable()
                     .interpolation(.high)
                     .frame(width: fit.width * model.zoom, height: fit.height * model.zoom)
@@ -209,7 +247,7 @@ struct ZoomableImage: View {
                         model.zoom > 1.01 ? model.zoomToFit() : model.zoomToActualSize()
                     }
                     .gesture(panGesture)
-                    .accessibilityLabel("Preview image")
+                    .accessibilityIdentifier("preview.image")
             }
             .scrollPosition($position)
             .scrollIndicators(.automatic)

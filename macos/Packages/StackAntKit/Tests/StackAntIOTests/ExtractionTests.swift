@@ -122,6 +122,37 @@ import Testing
         #expect(warnings.value.count == 1)
     }
 
+    /// A corrupt file fails AVFoundation, then ffmpeg cannot open it either: the error carries
+    /// ffmpeg's reason, not "ffmpeg exited with code 183" plus raw log lines.
+    @Test(.enabled(if: ffmpegAvailable))
+    func corruptVideoIsUnreadableInput() async throws {
+        let d = try TestSupport.scratchDir("corrupt")
+        defer { try? FileManager.default.removeItem(at: d) }
+        let truncated = d.appendingPathComponent("corrupt.mp4")
+        try Data((0..<20_000).map { UInt8(truncatingIfNeeded: $0 &* 2_654_435_761 >> 7) }).write(to: truncated)
+        let logged = LockedBox<[String]>([])
+        let extractor = VideoFrameExtractor(log: { _, m in logged.mutate { $0.append(m) } })
+        do {
+            _ = try await extractor.extract(video: truncated, into: d.appendingPathComponent("f"))
+            Issue.record("expected a failure")
+        } catch StackAntError.unreadableInput(let reason) {
+            #expect(reason == "invalid data found when processing input")
+        }
+        #expect(logged.value.contains { $0.contains("Error opening input") }, "raw ffmpeg output stays in the log")
+    }
+
+    @Test func openFailureReasonParsesFFmpegLog() {
+        let log = """
+        [in#0 @ 0x78c4c1c000] moov atom not found
+        [in#0 @ 0x78c4c14000] Error opening input: Invalid data found when processing input
+        Error opening input file garbage.mp4.
+        Error opening input files: Invalid data found when processing input
+        """
+        #expect(FFmpegCommand.openFailureReason(in: log) == "invalid data found when processing input")
+        #expect(FFmpegCommand.openFailureReason(in: "Output file does not contain any stream") == "no video stream")
+        #expect(FFmpegCommand.openFailureReason(in: "frame=  12\nNo space left on device") == nil)
+    }
+
     @Test func missingFFmpegGivesClearError() async throws {
         let d = try TestSupport.scratchDir("noff")
         defer { try? FileManager.default.removeItem(at: d) }

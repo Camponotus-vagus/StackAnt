@@ -61,7 +61,7 @@ final class AppModel {
 
     private(set) var scores: [FrameScore] = []
     var threshold: Double = 0
-    private(set) var scoreRange: ClosedRange<Double> = 0...1
+    private(set) var distribution = ScoreDistribution(values: [])
     var capEnabled = false
     var capValue = 75
     private(set) var suggestedCap = 0
@@ -229,6 +229,7 @@ final class AppModel {
         keptMask = []
         overrides = [:]
         unreadableCount = 0
+        distribution = ScoreDistribution(values: [])
         results = [:]
         shownMethod = nil
         showInputFrame = false
@@ -305,14 +306,12 @@ final class AppModel {
         scores = newScores
         overrides = [:]
         let initial = runner.filter(newScores, k: prefs.filterK)
-        threshold = initial.threshold
+        distribution = ScoreDistribution(newScores)
+        threshold = distribution.clamp(initial.threshold)
         suggestedCap = initial.suggestedCap
         capEnabled = initial.suggestedCap < newScores.count
         capValue = max(1, initial.suggestedCap)
         unreadableCount = initial.unreadable
-        let readable = newScores.compactMap(\.score)
-        let low = readable.min() ?? 0
-        scoreRange = low...max(readable.max() ?? 1, low + 1e-6)
         if initial.unreadable > 0 {
             log.append(.warning, "\(initial.unreadable) frame(s) could not be read and were excluded.")
         }
@@ -335,13 +334,22 @@ final class AppModel {
             for: scores, threshold: threshold, cap: capEnabled ? capValue : nil, overrides: overrides)
     }
 
+    /// Slider position for the threshold, on the distribution's linear or log track.
+    var thresholdPosition: Double {
+        get { distribution.position(of: threshold) }
+        set {
+            threshold = distribution.value(at: newValue)
+            refilter()
+        }
+    }
+
     func applyAutoThreshold() {
         guard !scores.isEmpty else { return }
         #if DEBUG
         if isDemo { demoRefilter(); return }
         #endif
         let result = runner().filter(scores, k: prefs.filterK, cap: scores.count)
-        threshold = result.threshold
+        threshold = distribution.clamp(result.threshold)
         refilter()
     }
 
@@ -558,6 +566,20 @@ final class AppModel {
         }
     }
 
+    /// What the preview shows, for VoiceOver and UI tests: derived from the image on screen,
+    /// which can lag the selection while a new one loads.
+    var previewDescription: String {
+        guard let id = display?.id else { return "No preview" }
+        if id == "poster" { return "Video still" }
+        if let method = results.keys.first(where: { id == "result-\($0.rawValue)" }) {
+            return "Stacked result, \(method.title)"
+        }
+        if let score = scores.first(where: { id == "frame-\($0.path)" }) {
+            return "Input frame \(score.index + 1)"
+        }
+        return "Preview image"
+    }
+
     func ensureFullResolution() {
         guard let display, !display.isFullResolution, loaded != nil else { return }
         refreshPreview(fullResolution: true)
@@ -633,6 +655,18 @@ final class AppModel {
 
     func dismissStatus(_ id: UUID) {
         if status?.id == id { status = nil }
+    }
+}
+
+extension AppModel {
+    /// `-StackAntUITestInput <path>` opens a video or folder at launch, so UI tests can skip the
+    /// open panel. Available in every configuration.
+    static var uiTestInput: URL? {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "-StackAntUITestInput"), args.indices.contains(i + 1) else { return nil }
+        let path = (args[i + 1] as NSString).expandingTildeInPath
+        guard !path.isEmpty else { return nil }
+        return URL(fileURLWithPath: path)
     }
 }
 
@@ -741,8 +775,8 @@ extension AppModel {
         videoInfo = VideoInfo(duration: 41, pixelSize: CGSize(width: 1920, height: 1080))
         loaded = LoadedFrames(source: input!, frameURLs: list.map { URL(fileURLWithPath: $0.path) }, width: 1200, height: 800)
         scores = list
+        distribution = ScoreDistribution(list)
         threshold = 60
-        scoreRange = 40...103
         suggestedCap = 18
         capEnabled = true
         capValue = 18

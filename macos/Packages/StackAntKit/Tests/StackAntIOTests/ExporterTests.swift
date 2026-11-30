@@ -30,6 +30,31 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: Exporter.partURL(for: dst).path))
     }
 
+    /// focus-stack writes 8-bit TIFFs; the pipeline widens them to 16 bit (v * 257). The JPEG
+    /// exported from the widened file must be the one the 8-bit original would give.
+    @Test func jpegFromWidened8BitIsByteFaithful() throws {
+        let d = try TestSupport.scratchDir("widen")
+        defer { try? FileManager.default.removeItem(at: d) }
+        let w = 256, h = 48
+        func level(_ x: Int, _ y: Int, _ c: Int) -> UInt8 { UInt8(truncatingIfNeeded: (x * (c + 1) + y * 37 + c * 85) ^ (y << 2)) }
+        var rgb = [UInt8](repeating: 0, count: w * h * 3)
+        for y in 0..<h { for x in 0..<w { for c in 0..<3 { rgb[(y * w + x) * 3 + c] = level(x, y, c) } } }
+        let eight = d.appendingPathComponent("fs8.tif")
+        try FrameCodec.writeTIFF(rgb: rgb, width: w, height: h, to: eight)
+        let wide = d.appendingPathComponent("fs16.tif")
+        try TestSupport.write16BitTIFF(wide, width: w, height: h) { x, y, c in UInt16(level(x, y, c)) * 257 }
+
+        let decoded = try Exporter.loadRGB8(wide)
+        #expect(decoded.bitsPerComponent == 8 && decoded.bitsPerPixel == 24)
+        let bytes = try #require(decoded.dataProvider?.data) as Data
+        #expect(decoded.bytesPerRow == w * 3 && bytes == Data(rgb), "16-bit -> 8-bit must undo v * 257 exactly")
+
+        let fromWide = d.appendingPathComponent("a.jpg"), fromEight = d.appendingPathComponent("b.jpg")
+        try Exporter.exportJPEG(from: wide, to: fromWide, quality: 95)
+        try Exporter.exportJPEG(from: eight, to: fromEight, quality: 95)
+        #expect(try Data(contentsOf: fromWide) == Data(contentsOf: fromEight))
+    }
+
     @Test func tiffExportIsByteIdenticalCopy() throws {
         let d = try TestSupport.scratchDir("tiff")
         defer { try? FileManager.default.removeItem(at: d) }
